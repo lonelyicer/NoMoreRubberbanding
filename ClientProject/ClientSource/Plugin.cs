@@ -11,9 +11,10 @@ public partial class Plugin
         public ulong Epoch;
         public AuthorityMode Mode;
         public ushort Writer;
-        public double LastControl, PoseReceivedAt, GrantedAt;
+        public double LastControl, GrantedAt;
         public uint Sequence;
-        public MovementSample? PendingControl, RemotePose;
+        public MovementSample? PendingControl;
+        public readonly ObserverPoseBuffer Poses = new();
         public bool ConfirmedRagdoll;
     }
     private sealed class ClientActor(Character character)
@@ -121,7 +122,7 @@ public partial class Plugin
             return;
         }
         body.Epoch = epoch; body.Mode = mode; body.Writer = writer; body.Sequence = 0; body.GrantedAt = Now;
-        body.RemotePose = null; body.PendingControl = sample; body.ConfirmedRagdoll = sample.Ragdolled;
+        body.Poses.Clear(); body.PendingControl = sample; body.ConfirmedRagdoll = sample.Ragdolled;
     }
     private void ReceiveHeartbeat(HeartbeatMessage msg)
     {
@@ -142,10 +143,9 @@ public partial class Plugin
         if (!ReadIdentity(msg.CharacterId, msg.Nonce, msg.Epoch, out var c, out var epoch) || !_bodies.TryGetValue(c.ID, out var body) || body.Character != c ||
             body.Epoch != epoch || body.Mode != AuthorityMode.Client || body.Writer == _controlled!.ID) { _stalePackets++; return; }
         var sample = msg.Sample.ToSample();
-        if (!ValidPose(c, sample) || !Resolve(sample, out _, out _, out _) ||
-            (body.RemotePose is { } previous && !MovementPolicy.MoreRecent(sample.Sequence, previous.Sequence)))
+        if (!ValidPose(c, sample) || !Resolve(sample, out _, out _, out _) || !body.Poses.Push(sample, Now))
         { _stalePackets++; return; }
-        body.RemotePose = sample; body.PoseReceivedAt = Now; body.ConfirmedRagdoll = sample.Ragdolled;
+        body.ConfirmedRagdoll = sample.Ragdolled;
     }
     private void Acknowledge(ClientBody body)
     {
@@ -162,7 +162,7 @@ public partial class Plugin
         return _controlled != null && _bodies.TryGetValue(c.ID, out body!) && body.Character == c &&
             body.Mode == AuthorityMode.Client && !MovementPolicy.Expired(Now, body.LastControl, MovementPolicy.ControlTimeout) &&
             (body.Writer == _controlled.ID || !MovementPolicy.Expired(Now,
-                body.RemotePose.HasValue ? body.PoseReceivedAt : body.GrantedAt, MovementPolicy.SnapshotTimeout));
+                body.Poses.LastReceivedAt ?? body.GrantedAt, MovementPolicy.SnapshotTimeout));
     }
     
     private static void BeforeWorldUpdate()
@@ -302,12 +302,12 @@ public partial class Plugin
     private void RestoreReplicas()
     {
         if (GameMain.World.IsLocked) { return; }
+        var now = Now;
         foreach (var body in _bodies.Values)
         {
-            if (body.Character.Removed || !HasLease(body.Character, out _) || body.Writer == _controlled!.ID ||
-                body.PendingControl.HasValue || body.RemotePose is not { } sample ||
-                MovementPolicy.Expired(Now, body.PoseReceivedAt, MovementPolicy.SnapshotTimeout)) { continue; }
-            Apply(body.Character, sample);
+            if (body.Character.Removed || !HasLease(body.Character, out _) || body.Writer == _controlled!.ID || body.PendingControl.HasValue) { continue; }
+            var playback = body.Character == _controlled ? now : now - MovementPolicy.ObserverPlaybackDelay;
+            if (body.Poses.At(playback) is { } sample) { Apply(body.Character, sample); }
         }
     }
     private static void AfterNetReset(Character __instance)

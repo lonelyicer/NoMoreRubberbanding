@@ -48,6 +48,8 @@ public partial class Plugin : IBarotraumaPlugin
     private void OnRoundStart(GameSession gameSession) => ResetSessions();
     private void OnRoundEnd(GameSession gameSession) => ResetSessions();
 
+    partial void ReportPoseTraffic(double elapsed);
+
     private void OnUpdate(float deltaTime)
     {
         if (_disposed) { return; }
@@ -58,6 +60,7 @@ public partial class Plugin : IBarotraumaPlugin
         var simulationRate = _simulationSteps / Math.Max(elapsed, 0.001);
         _simulationSteps = 0;
         _statisticsStarted = Now;
+        ReportPoseTraffic(elapsed);
         if (_snapshots + _stalePackets + _actions + _takeovers + _suppressedCorrections == 0) { return; }
         DebugConsole.NewMessage($"[NoMoreRubberbanding] simulation steps/s={simulationRate:F1}, snapshots={_snapshots}, stale={_stalePackets}, " +
                                 $"actions={_actions}, takeovers={_takeovers}, owner corrections bypassed={_suppressedCorrections}");

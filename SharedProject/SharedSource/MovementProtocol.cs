@@ -27,6 +27,8 @@ internal static class MovementPolicy
     public const float MaxLimbOffset = 32;
     public const float MaxAngularVelocity = 64;
     public const double SendInterval = 1.0 / 30.0;
+    public const double ObserverPoseInterval = 1.0 / 15.0;
+    public const double ObserverPlaybackDelay = 0.1;
     public const double SnapshotTimeout = 2.0;
     public const double ControlTimeout = 5.0;
     public const double InputTimeout = 0.5;

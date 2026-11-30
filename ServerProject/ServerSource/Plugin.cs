@@ -28,7 +28,7 @@ public partial class Plugin
         public bool Acknowledged, Ready;
         public readonly MovementInbox Inbox = new();
         public double ReceivedAt = Now, NextHeartbeat, TeleportHoldUntil;
-        public uint RelayedSequence;
+        public PoseRelayCadence Relay;
     }
 
     private readonly Dictionary<Client, PeerSession> _peers = new();
@@ -38,8 +38,24 @@ public partial class Plugin
     [ThreadStatic] private static int _relocationDepth;
     private ulong _nextEpoch = NewToken() & 0x7FFF_FFFF_0000_0000UL;
 
-    private static void SendUnreliable<T>(Client client, MovementHeader header, T data) where T : struct, INetSerializableStruct =>
-        GameMain.Server?.ServerPeer?.Send(WriteMovementMessage(header, data), client.Connection, DeliveryMethod.Unreliable);
+    private long _poseMessages, _poseBytes;
+
+    partial void ReportPoseTraffic(double elapsed)
+    {
+        if (_poseMessages == 0 && _peers.Count == 0) { return; }
+        DebugConsole.NewMessage($"[NoMoreRubberbanding] outbound Pose messages={_poseMessages}, serialized bytes={_poseBytes}, " +
+                                $"{_poseBytes / (1024 * Math.Max(elapsed, 0.001)):F1} KiB/s");
+        _poseMessages = _poseBytes = 0;
+    }
+
+    private static int SendUnreliable<T>(Client client, MovementHeader header, T data) where T : struct, INetSerializableStruct
+    {
+        if (GameMain.Server?.ServerPeer is not { } peer) { return 0; }
+        var message = WriteMovementMessage(header, data);
+        var bytes = message.LengthBytes;
+        peer.Send(message, client.Connection, DeliveryMethod.Unreliable);
+        return bytes;
+    }
 
     private void RegisterMessages()
     {
@@ -251,7 +267,7 @@ public partial class Plugin
         if (reason != TakeoverReason.Teleport && a.Inbox.Latest is { } latest) { Apply(a.Character, latest); }
         var seed = CaptureControlSeed(a);
         a.Epoch = ++_nextEpoch; a.Mode = mode; a.Reason = reason;
-        a.Acknowledged = a.Ready = false; a.Inbox.Reset(); a.RelayedSequence = 0; a.ReceivedAt = Now;
+        a.Acknowledged = a.Ready = false; a.Inbox.Reset(); a.Relay = default; a.ReceivedAt = Now;
         a.Character.memInput.Clear();
         foreach (var peer in _peers.Values) { SendControl(a, peer, seed); }
         DebugConsole.NewMessage($"[NoMoreRubberbanding] body={a.Character.ID}, writer={a.Writer?.Character.ID ?? 0}, authority={mode}, reason={reason}, epoch={a.Epoch}");
@@ -340,19 +356,23 @@ public partial class Plugin
     }
     private void RelayPoses()
     {
+        if (_peers.Count < 2) { return; }
+        var now = Now;
         foreach (var a in _authorities.Values)
         {
-            if (!Active(a.Character, out _) || a.Inbox.Latest is not { } sample || a.RelayedSequence == sample.Sequence) { continue; }
-            a.RelayedSequence = sample.Sequence;
-            sample = sample with { Ragdolled = a.Character.IsRagdolled };
+            if (!Active(a.Character, out _) || a.Inbox.Latest is not { } sample) { continue; }
+            var (observers, owner) = a.Relay.Take(sample.Sequence, now, a.Writer!.Character != a.Character);
+            if (!observers && !owner) { continue; }
+            MovementSampleMessage? payload = null;
             foreach (var peer in _peers.Values)
             {
-                if (peer == a.Writer) { continue; }
-                SendUnreliable(peer.Client, MovementHeader.Pose, new PoseMessage
+                if (peer == a.Writer || !(peer.Character == a.Character ? owner : observers)) { continue; }
+                payload ??= MovementSampleMessage.From(sample with { Ragdolled = a.Character.IsRagdolled });
+                var bytes = SendUnreliable(peer.Client, MovementHeader.Pose, new PoseMessage
                 {
-                    CharacterId = a.Character.ID, Nonce = peer.Nonce, Epoch = a.Epoch,
-                    Sample = MovementSampleMessage.From(sample)
+                    CharacterId = a.Character.ID, Nonce = peer.Nonce, Epoch = a.Epoch, Sample = payload.Value
                 });
+                if (bytes > 0) { _poseMessages++; _poseBytes += bytes; }
             }
         }
     }
