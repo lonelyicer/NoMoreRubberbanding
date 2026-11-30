@@ -16,12 +16,13 @@ internal enum MovementHeader : byte
     Action = 6,
     ControlAck = 7,
     Snapshot = 8,
-    Intent = 9
+    Intent = 9,
+    ControlRequest = 10
 }
 
 internal static class MovementPolicy
 {
-    public const byte Version = 3;
+    public const byte Version = 4;
     public const int MaxPoseLimbs = 64;
     public const float MaxLimbOffset = 32;
     public const float MaxAngularVelocity = 64;
@@ -97,6 +98,7 @@ internal sealed class MovementInbox
 internal sealed class IntentInbox
 {
     private readonly Queue<(uint Id, InputIntent Intent, double Time)> _pending = new();
+    private bool _recoverHeld;
     public InputIntent? Latest { get; private set; }
     public uint LastAction { get; private set; }
     public uint ProcessedAction { get; private set; }
@@ -105,7 +107,11 @@ internal sealed class IntentInbox
     public double ReceivedAt { get; private set; }
     public bool AcceptLatest(InputIntent intent, double now)
     {
-        if (Latest is { } previous && !MovementPolicy.MoreRecent(intent.Sequence, previous.Sequence)) { return false; }
+        if (Latest is { } previous)
+        {
+            if (!MovementPolicy.MoreRecent(intent.Sequence, previous.Sequence)) { return false; }
+            if (MovementPolicy.Expired(now, ReceivedAt, MovementPolicy.InputTimeout)) { _recoverHeld = true; }
+        }
         Latest = intent; ReceivedAt = now; return true;
     }
     public ActionResult EnqueueAction(uint id, InputIntent intent, double now)
@@ -127,12 +133,15 @@ internal sealed class IntentInbox
         {
             _pending.Dequeue(); ProcessedAction = head.Id; HeldActions = 0;
         }
-        var buttons = HeldActions;
         if (!canAct || !_pending.TryDequeue(out var action))
-            return current with { Flags = (ushort)((current.Flags & ~MovementPolicy.ActionMask) | buttons) };
+        {
+            if (canAct && _recoverHeld) { HeldActions = (ushort)(current.Flags & MovementPolicy.HeldActionMask); }
+            _recoverHeld = false;
+            return current with { Flags = (ushort)((current.Flags & ~MovementPolicy.ActionMask) | HeldActions) };
+        }
         ProcessedAction = action.Id;
         HeldActions = (ushort)(action.Intent.Flags & MovementPolicy.HeldActionMask);
-        buttons = (ushort)(action.Intent.Flags & MovementPolicy.ActionMask);
+        var buttons = (ushort)(action.Intent.Flags & MovementPolicy.ActionMask);
         current = current with { Aim = action.Intent.Aim, Interact = action.Intent.Interact };
         return current with { Flags = (ushort)((current.Flags & ~MovementPolicy.ActionMask) | buttons) };
     }
@@ -142,7 +151,7 @@ internal sealed class IntentInbox
     }
     public void Reset()
     {
-        Latest = null; LastAction = ProcessedAction = 0; ReceivedAt = 0; _pending.Clear(); HeldActions = 0;
+        Latest = null; LastAction = ProcessedAction = 0; ReceivedAt = 0; _pending.Clear(); HeldActions = 0; _recoverHeld = false;
     }
 }
 
@@ -251,6 +260,13 @@ internal struct HelloMessage : INetSerializableStruct
 {
     [NetworkSerialize] public ushort CharacterId;
     [NetworkSerialize] public ulong Nonce;
+}
+
+internal struct ControlRequestMessage : INetSerializableStruct
+{
+    [NetworkSerialize] public ushort CharacterId;
+    [NetworkSerialize] public ulong Nonce;
+    [NetworkSerialize] public ulong Epoch;
 }
 
 internal struct ControlAckMessage : INetSerializableStruct

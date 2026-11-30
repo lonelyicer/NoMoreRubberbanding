@@ -13,6 +13,7 @@ public partial class Plugin
         public ulong Generation = generation;
         public double LastHello = Now;
         public readonly IntentInbox Intents = new();
+        public readonly HashSet<ushort> RequestedControls = new();
         public InteractionState? PublishedState;
         public uint StateRevision;
     }
@@ -26,7 +27,6 @@ public partial class Plugin
         public TakeoverReason Reason;
         public bool Acknowledged, Ready;
         public readonly MovementInbox Inbox = new();
-        public MovementSample Seed;
         public double ReceivedAt = Now, NextHeartbeat, TeleportHoldUntil;
         public uint RelayedSequence;
     }
@@ -44,6 +44,7 @@ public partial class Plugin
     private void RegisterMessages()
     {
         Network.RegisterHandler<MovementHeader, HelloMessage>(MovementHeader.Hello, (msg, c) => ReadSafely(() => ReceiveHello(msg, c)));
+        Network.RegisterHandler<MovementHeader, ControlRequestMessage>(MovementHeader.ControlRequest, (msg, c) => ReadSafely(() => ReceiveControlRequest(msg, c)));
         Network.RegisterHandler<MovementHeader, ControlAckMessage>(MovementHeader.ControlAck, (msg, c) => ReadSafely(() => ReceiveControlAck(msg, c)));
         Network.RegisterHandler<MovementHeader, SnapshotMessage>(MovementHeader.Snapshot, (msg, c) => ReadSafely(() => ReceiveSnapshot(msg, c)));
         Network.RegisterHandler<MovementHeader, IntentMessage>(MovementHeader.Intent, (msg, c) => ReadSafely(() => ReceiveIntent(msg, c)));
@@ -112,6 +113,7 @@ public partial class Plugin
                 a = new BodyAuthority(c, desired); _authorities[c] = a;
                 ChangeAuthority(a, AuthorityMode.Client, desired.Character == c ? TakeoverReason.Initial : TakeoverReason.Dragged);
             }
+            else if (!MovementPolicy.RecoveryAllowed(Now, a.TeleportHoldUntil)) { continue; }
             else if (a.Writer != desired)
             {
                 var wasDragged = a.Writer != null && a.Writer.Character != c;
@@ -125,8 +127,7 @@ public partial class Plugin
                 case AuthorityMode.Client when MovementPolicy.Expired(Now, a.ReceivedAt, MovementPolicy.SnapshotTimeout):
                     ChangeAuthority(a, AuthorityMode.Server, TakeoverReason.Timeout);
                     break;
-                case AuthorityMode.Server when desired != null && a.Acknowledged && a.Ready &&
-                    MovementPolicy.RecoveryAllowed(Now, a.TeleportHoldUntil):
+                case AuthorityMode.Server when desired != null && a.Acknowledged && a.Ready:
                     ChangeAuthority(a, AuthorityMode.Client, TakeoverReason.Recovery);
                     break;
             }
@@ -171,7 +172,12 @@ public partial class Plugin
             if (actor.PublishedState is { } state) { SendInteraction(actor, peer, state); }
         }
         RefreshAuthorities();
-        foreach (var a in _authorities.Values.Where(a => fresh || a.Writer == peer || a.Character == c)) { SendControl(a, peer); }
+        foreach (var a in _authorities.Values)
+        {
+            if (fresh || a.Writer == peer || a.Character == c || peer.RequestedControls.Contains(a.Character.ID))
+            { SendControl(a, peer, CaptureControlSeed(a)); }
+        }
+        peer.RequestedControls.Clear();
     }
     private static void SendActorControl(PeerSession actor, PeerSession recipient)
     {
@@ -216,6 +222,11 @@ public partial class Plugin
         { _stalePackets++; return false; }
         authority = found; peer = foundPeer; return true;
     }
+    private void ReceiveControlRequest(ControlRequestMessage msg, Client client)
+    {
+        if (ReadIdentity(msg.CharacterId, msg.Nonce, msg.Epoch, client, out _, out var peer))
+        { peer.RequestedControls.Add(msg.CharacterId); }
+    }
     private void ReceiveControlAck(ControlAckMessage msg, Client client)
     {
         if (!ReadIdentity(msg.CharacterId, msg.Nonce, msg.Epoch, client, out var a, out var peer) || a.Writer != peer || DesiredWriter(a.Character) != peer) { return; }
@@ -238,23 +249,25 @@ public partial class Plugin
     private void ChangeAuthority(BodyAuthority a, AuthorityMode mode, TakeoverReason reason)
     {
         if (reason != TakeoverReason.Teleport && a.Inbox.Latest is { } latest) { Apply(a.Character, latest); }
-        a.Seed = Capture(a.Character, 0);
+        var seed = CaptureControlSeed(a);
         a.Epoch = ++_nextEpoch; a.Mode = mode; a.Reason = reason;
         a.Acknowledged = a.Ready = false; a.Inbox.Reset(); a.RelayedSequence = 0; a.ReceivedAt = Now;
-        if (reason != TakeoverReason.Teleport) { a.TeleportHoldUntil = 0; }
         a.Character.memInput.Clear();
-        foreach (var peer in _peers.Values) { SendControl(a, peer); }
+        foreach (var peer in _peers.Values) { SendControl(a, peer, seed); }
         DebugConsole.NewMessage($"[NoMoreRubberbanding] body={a.Character.ID}, writer={a.Writer?.Character.ID ?? 0}, authority={mode}, reason={reason}, epoch={a.Epoch}");
         if (mode == AuthorityMode.Server) { _takeovers++; }
     }
-    private static void SendControl(BodyAuthority a, PeerSession peer)
+    private static MovementSample CaptureControlSeed(BodyAuthority a) =>
+        a.Character.AnimController.Collider is { Removed: false } ? Capture(a.Character, 0) : default;
+
+    private static void SendControl(BodyAuthority a, PeerSession peer, MovementSample seed)
     {
-        if (!a.Seed.IsValid) { return; }
+        if (!seed.IsValid) { return; }
         Network.SendToClient(peer.Client, MovementHeader.Control, new ControlMessage
         {
             CharacterId = a.Character.ID, Nonce = peer.Nonce, Epoch = a.Epoch,
             Mode = (byte)a.Mode, Reason = (byte)a.Reason, Writer = a.Writer?.Character.ID ?? 0,
-            Sample = MovementSampleMessage.From(a.Seed)
+            Sample = MovementSampleMessage.From(seed)
         });
     }
     private static void StopInput(Character c)

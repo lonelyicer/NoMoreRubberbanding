@@ -115,16 +115,27 @@ public partial class Plugin
         { body = new ClientBody(c); _bodies[c.ID] = body; }
         if (epoch < body.Epoch) { _stalePackets++; return; }
         body.LastControl = Now;
-        if (epoch == body.Epoch) { return; }
+        if (epoch == body.Epoch)
+        {
+            if (body.PendingControl.HasValue) { body.PendingControl = sample; }
+            return;
+        }
         body.Epoch = epoch; body.Mode = mode; body.Writer = writer; body.Sequence = 0; body.GrantedAt = Now;
         body.RemotePose = null; body.PendingControl = sample; body.ConfirmedRagdoll = sample.Ragdolled;
     }
     private void ReceiveHeartbeat(HeartbeatMessage msg)
     {
         if (!ReadIdentity(msg.CharacterId, msg.Nonce, msg.Epoch, out var c, out var epoch)) { return; }
-        var mode = (AuthorityMode)msg.Mode; var writer = msg.Writer;
-        if (_bodies.TryGetValue(c.ID, out var b) && b.Character == c && b.Epoch == epoch && b.Mode == mode && b.Writer == writer)
-        { b.LastControl = Now; }
+        if (_bodies.TryGetValue(c.ID, out var body) && body.Character == c)
+        {
+            if (body.Epoch > epoch) { return; }
+            if (body.Epoch == epoch && body.Mode == (AuthorityMode)msg.Mode && body.Writer == msg.Writer)
+            {
+                body.LastControl = Now;
+                if (!body.PendingControl.HasValue) { return; }
+            }
+        }
+        Network.Send(MovementHeader.ControlRequest, new ControlRequestMessage { CharacterId = c.ID, Nonce = _nonce, Epoch = epoch });
     }
     private void ReceivePose(PoseMessage msg)
     {
