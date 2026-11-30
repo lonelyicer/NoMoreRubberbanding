@@ -1,14 +1,18 @@
 <Project>
+  <PropertyGroup>
+    <BarotraumaReferenceVersion>1.15.33.2</BarotraumaReferenceVersion>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(UsePublicizedAssemblies)' != 'true'">
-    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla" GeneratePathProperty="true" Version="1.15.22-unstable" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla" GeneratePathProperty="true" Version="$(BarotraumaReferenceVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(UsePublicizedAssemblies)' == 'true'">
-    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" GeneratePathProperty="true" Version="1.15.22-unstable" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" GeneratePathProperty="true" Version="$(BarotraumaReferenceVersion)" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="*" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="$(BarotraumaReferenceVersion)" />
     <PackageReference Include="HarmonyX" Version="2.16.0" />
 
     <ProjectReference Include="..\ContentPackageBuilder\ContentPackageBuilder.csproj">

@@ -33,6 +33,9 @@ public partial class Plugin
     private readonly Dictionary<ushort, ClientActor> _actors = new();
     private bool _applyingSelection;
 
+    private static void SendUnreliable<T>(MovementHeader header, T data) where T : struct, INetSerializableStruct =>
+        GameMain.Client?.ClientPeer?.Send(WriteMovementMessage(header, data), DeliveryMethod.Unreliable);
+
     private void RegisterMessages()
     {
         Network.RegisterHandler<MovementHeader, ControlMessage>(MovementHeader.Control, msg => ReadSafely(() => ReceiveControl(msg)));
@@ -255,7 +258,7 @@ public partial class Plugin
         p._nextSnapshot = Now + MovementPolicy.SendInterval;
         if (!p._controlled.IsDead && p._actors.TryGetValue(p._controlled.ID, out var actor) && actor.Latest is { } intent)
         {
-            Network.Send(MovementHeader.Intent, new IntentMessage
+            SendUnreliable(MovementHeader.Intent, new IntentMessage
             {
                 CharacterId = actor.Character.ID, Nonce = p._nonce, Generation = actor.Generation,
                 Intent = InputIntentMessage.From(intent)
@@ -269,7 +272,7 @@ public partial class Plugin
             var sample = Capture(c, ++body.Sequence);
             sample = sample with { Eligible = sample.Eligible && (c == p._controlled || p._controlled.SelectedCharacter == c) };
             if (!sample.IsValid) { continue; }
-            Network.Send(MovementHeader.Snapshot, new SnapshotMessage
+            SendUnreliable(MovementHeader.Snapshot, new SnapshotMessage
             {
                 CharacterId = c.ID, Nonce = p._nonce, Epoch = body.Epoch,
                 Sample = MovementSampleMessage.From(sample)
