@@ -407,3 +407,5 @@ FodyWeavers.xsd
 # Local NuGet/build cache used when the global cache is not writable
 .build/
 dist/
+/UserBuildData.props
+/LocalMods/

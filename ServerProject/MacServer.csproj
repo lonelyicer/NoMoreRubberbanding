@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <PlatformName>Mac</PlatformName>
-    <DefineConstants>$(DefineConstants);MAC</DefineConstants>
+    <DefineConstants>$(DefineConstants);MAC;OSX</DefineConstants>
   </PropertyGroup>
   <Import Project="ServerItems.props" />
 </Project>
